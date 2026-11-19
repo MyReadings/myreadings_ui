@@ -29,9 +29,12 @@ app.get(/^\/covers\/(isbn|id)\/([0-9Xx-]{1,20})-(S|M|L)\.jpg$/, async (req, res)
   try {
     const cover = await getCover(req.params[0], req.params[1], req.params[2])
     res.set('Cache-Control', 'public, max-age=86400').type(cover.type).send(cover.body)
-  } catch {
-    // BookCover renders the bundled placeholder; artwork failure is not an API error.
-    res.set('Cache-Control', 'public, max-age=30').sendStatus(404)
+  } catch (error) {
+    // Only a genuine missing cover is a cacheable 404. Retryable provider/network
+    // failures must not be cached as missing artwork by the browser.
+    const status = error.statusCode === 404 ? 404 :
+      ['TimeoutError', 'AbortError'].includes(error.name) ? 504 : 502
+    res.set('Cache-Control', status === 404 ? 'public, max-age=30' : 'no-store').sendStatus(status)
   }
 })
 

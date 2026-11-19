@@ -35,3 +35,37 @@ test('failed fetches release capacity and can be retried',async()=>{
   await assert.rejects(get('id','1','M'),/offline/)
   assert.equal((await get('id','1','M')).body.toString(),'ok')
 })
+
+test('follows the real Open Library to Internet Archive CDN redirect pattern and caches the image', async () => {
+  const calls=[]
+  let signal
+  const get=createCoverCache({fetchCover:async(url,options)=>{
+    calls.push(url)
+    assert.equal(options.redirect,'manual')
+    if(signal)assert.equal(options.signal,signal)
+    signal=options.signal
+    if(calls.length===1)return new Response(null,{status:302,headers:{location:'https://archive.org/download/covers/cover-L.jpg'}})
+    if(calls.length===2)return new Response(null,{status:302,headers:{location:'https://ia800100.us.archive.org/download/covers/cover-L.jpg'}})
+    return response('real cover')
+  }})
+  assert.equal((await get('isbn','9781401263119','L')).body.toString(),'real cover')
+  await get('isbn','9781401263119','L')
+  assert.equal(calls.length,3)
+})
+test('rejects redirects outside the providers, insecure redirects and nonstandard ports',async()=>{
+  for(const location of ['http://archive.org/cover.jpg','https://archive.org.evil.test/cover.jpg','https://127.0.0.1/cover.jpg','https://archive.org:8443/cover.jpg','https://user:pass@archive.org/cover.jpg']){
+    let calls=0
+    const get=createCoverCache({fetchCover:async()=>{calls++;return new Response(null,{status:302,headers:{location}})}})
+    await assert.rejects(get('id','1','M'),/Untrusted/)
+    assert.equal(calls,1)
+  }
+})
+test('bounds redirect loops and distinguishes true missing artwork from retryable failures',async()=>{
+  let calls=0
+  const loop=createCoverCache({maxRedirects:2,fetchCover:async()=>{calls++;return new Response(null,{status:302,headers:{location:'https://archive.org/loop'}})}})
+  await assert.rejects(loop('id','1','M'),/redirect limit/);assert.equal(calls,3)
+  const missing=createCoverCache({fetchCover:async()=>new Response(null,{status:404})})
+  await assert.rejects(missing('id','1','M'),error=>error.statusCode===404)
+  const unavailable=createCoverCache({fetchCover:async()=>new Response(null,{status:503})})
+  await assert.rejects(unavailable('id','1','M'),error=>error.statusCode!==404)
+})

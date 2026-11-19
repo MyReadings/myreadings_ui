@@ -1,6 +1,6 @@
 // Small process-local cache for demo artwork. Never forwards credentials or arbitrary URLs.
 function createCoverCache({ fetchCover = fetch, maxBytes = 8 * 1024 * 1024, maxEntries = 64,
-  maxImageBytes = 1024 * 1024, maxPending = 32, timeoutMs = 2000 } = {}) {
+  maxImageBytes = 1024 * 1024, maxPending = 32, timeoutMs = 10000, maxRedirects = 4 } = {}) {
   const cache = new Map()
   const pending = new Map()
   let bytes = 0
@@ -18,9 +18,28 @@ function createCoverCache({ fetchCover = fetch, maxBytes = 8 * 1024 * 1024, maxE
     if (pending.has(key)) return pending.get(key)
     if (pending.size >= maxPending) throw new Error('Cover fetch capacity reached')
     const request = (async () => {
-      const response = await fetchCover(`https://covers.openlibrary.org/b/${key}?default=false`, {
-        signal: AbortSignal.timeout(timeoutMs), redirect: 'error',
-      })
+      const signal = AbortSignal.timeout(timeoutMs)
+      let url = `https://covers.openlibrary.org/b/${key}?default=false`
+      let response
+      for (let redirects = 0; ; redirects++) {
+        response = await fetchCover(url, { signal, redirect: 'manual' })
+        if (![301, 302, 303, 307, 308].includes(response.status)) break
+        const location = response.headers.get('location')
+        await response.body?.cancel()
+        if (!location || redirects >= maxRedirects) throw new Error('Cover redirect limit reached')
+        const next = new URL(location, url)
+        // Open Library serves real covers through Internet Archive download/CDN
+        // redirects. Follow only HTTPS on these providers, never arbitrary URLs.
+        const trusted = next.hostname === 'covers.openlibrary.org' ||
+          next.hostname === 'archive.org' || next.hostname.endsWith('.archive.org')
+        if (!trusted || next.protocol !== 'https:' || next.username || next.password ||
+            (next.port && next.port !== '443')) throw new Error('Untrusted cover redirect')
+        url = next.href
+      }
+      if (response.status === 404) {
+        await response.body?.cancel()
+        throw Object.assign(new Error('Cover not found'), { statusCode: 404 })
+      }
       if (!response.ok || !/^image\/(jpeg|png|webp)(;|$)/i.test(response.headers.get('content-type') || '')) {
         await response.body?.cancel()
         throw new Error('Cover unavailable')
